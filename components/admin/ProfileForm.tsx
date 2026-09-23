@@ -2,21 +2,52 @@
 
 import { useState } from 'react'
 import { updateProfile } from '@/app/actions'
+import { ACCEPT, uploadImageFile, validateImageFile } from '@/lib/uploadImage'
 import { FlaskConical } from 'lucide-react'
 
 export default function ProfileForm({ profile }: { profile: any }) {
   const [preview, setPreview] = useState<string | null>(profile?.avatar_url || null)
+  const [file, setFile] = useState<File | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (file) {
-      setPreview(URL.createObjectURL(file))
+    const selected = e.target.files?.[0]
+    if (!selected) return
+    const problem = validateImageFile(selected)
+    setError(problem)
+    if (problem) {
+      e.target.value = ''
+      setFile(null)
+      return
+    }
+    setFile(selected)
+    setPreview(URL.createObjectURL(selected))
+  }
+
+  // Upload the avatar straight to storage first, so the form post stays under Vercel's body limit
+  const handleSubmit = async (formData: FormData) => {
+    setError(null)
+    setSaving(true)
+    try {
+      let avatarUrl = profile?.avatar_url || ''
+      if (file) {
+        const result = await uploadImageFile(file, 'avatars')
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
+        avatarUrl = result.url
+      }
+      formData.set('avatarUrl', avatarUrl)
+      await updateProfile(formData) // redirects on success
+    } finally {
+      setSaving(false)
     }
   }
 
   return (
-    <form action={updateProfile} className="space-y-6">
-      <input type="hidden" name="currentAvatarUrl" value={profile?.avatar_url || ''} />
+    <form action={handleSubmit} className="space-y-6">
 
       {/* Image Upload Section */}
       <div className="space-y-2">
@@ -31,12 +62,12 @@ export default function ProfileForm({ profile }: { profile: any }) {
           </div>
           <input 
             type="file" 
-            name="avatar" 
-            accept="image/*"
+            accept={ACCEPT}
             onChange={handleImageChange}
             className="text-sm text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-chem-green file:text-navy-950 hover:file:bg-chem-yellow transition-colors cursor-pointer"
           />
         </div>
+        {error && <p className="text-sm text-red-400">{error}</p>}
       </div>
 
       {/* Name Section */}
@@ -66,9 +97,10 @@ export default function ProfileForm({ profile }: { profile: any }) {
 
       <button 
         type="submit"
-        className="px-6 py-3 bg-chem-green text-navy-950 font-bold rounded-lg hover:bg-chem-yellow transition-colors"
+        disabled={saving}
+        className="px-6 py-3 disabled:opacity-50 bg-chem-green text-navy-950 font-bold rounded-lg hover:bg-chem-yellow transition-colors"
       >
-        Save Profile
+        {saving ? 'Saving...' : 'Save Profile'}
       </button>
     </form>
   )

@@ -71,25 +71,68 @@ function isHeic(buf: Buffer) {
 }
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const BUCKET = "blog-assets";
+
+// Originals land here; processImage converts them and deletes the original
+const incomingPrefix = (userId: string) => `incoming/${userId}/`;
+
+type ImageKind = "uploads" | "avatars";
+const MAX_WIDTH: Record<ImageKind, number> = { uploads: 2000, avatars: 800 };
 
 export type UploadResult =
   | { ok: true; url: string }
   | { ok: false; error: string };
 
+export type SignedUploadResult =
+  | { ok: true; path: string; token: string }
+  | { ok: false; error: string };
+
 // Errors whose message is safe to show the user
 class UploadError extends Error {}
 
-export async function uploadImage(formData: FormData): Promise<UploadResult> {
+// Step 1: the browser uploads straight to Supabase with this signed URL,
+// bypassing Vercel's 4.5 MB request body limit on functions
+export async function createImageUploadUrl(): Promise<SignedUploadResult> {
   try {
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return { ok: false, error: "You must be signed in to upload images." };
 
-    const file = formData.get("file");
-    if (!(file instanceof File) || file.size === 0) throw new UploadError("No file provided.");
-    if (file.size > MAX_BYTES) throw new UploadError("Image is too large (max 20 MB).");
+    const path = `${incomingPrefix(user.id)}${randomUUID()}`;
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUploadUrl(path);
+    if (error || !data) {
+      console.error("createSignedUploadUrl failed:", error);
+      return { ok: false, error: "Could not start the upload. Please try again." };
+    }
+    return { ok: true, path: data.path, token: data.token };
+  } catch (err) {
+    console.error("createImageUploadUrl failed:", err);
+    return { ok: false, error: "Upload failed. Please try again." };
+  }
+}
 
-   let input = Buffer.from(await file.arrayBuffer());
+// Step 2: convert the uploaded original to WebP and store it under uploads/ or avatars/
+export async function processImage(path: string, kind: ImageKind): Promise<UploadResult> {
+  const supabase = await createClient();
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { ok: false, error: "You must be signed in to upload images." };
+    if (!(kind in MAX_WIDTH)) throw new UploadError("Invalid upload.");
+    // Only let users process files they uploaded themselves
+    if (!path.startsWith(incomingPrefix(user.id)) || path.includes("..")) {
+      throw new UploadError("Invalid upload.");
+    }
+
+    const { data: blob, error: downloadError } = await supabase.storage.from(BUCKET).download(path);
+    if (downloadError || !blob) {
+      console.error("Supabase download failed:", downloadError);
+      throw new UploadError("Could not read the uploaded image. Please try again.");
+    }
+    // The signed upload doesn't enforce size, so check it here
+    if (blob.size === 0) throw new UploadError("That file is empty.");
+    if (blob.size > MAX_BYTES) throw new UploadError("Image is too large (max 20 MB).");
+
+    let input = Buffer.from(await blob.arrayBuffer());
 
     if (isHeic(input)) {
       const converted = await heicConvert({
@@ -104,28 +147,33 @@ export async function uploadImage(formData: FormData): Promise<UploadResult> {
     try {
       output = await sharp(input, { animated: true })
         .rotate() // apply EXIF orientation before metadata is stripped
-        .resize({ width: 2000, withoutEnlargement: true })
+        .resize({ width: MAX_WIDTH[kind], withoutEnlargement: true })
         .webp({ quality: 80 })
         .toBuffer();
     } catch {
-      throw new Error("Unsupported or corrupted image format");
+      throw new UploadError("Unsupported or corrupted image format.");
     }
 
-    const fileName = `uploads/${randomUUID()}.webp`;
+    const fileName = `${kind}/${randomUUID()}.webp`;
     const { error } = await supabase.storage
-      .from("blog-assets")
+      .from(BUCKET)
       .upload(fileName, output, { contentType: "image/webp" });
     if (error) {
       console.error("Supabase upload failed:", error);
       throw new UploadError("Could not save the image. Please try again.");
     }
 
-    const url = supabase.storage.from("blog-assets").getPublicUrl(fileName).data.publicUrl;
+    const url = supabase.storage.from(BUCKET).getPublicUrl(fileName).data.publicUrl;
     return { ok: true, url };
   } catch (err) {
     if (err instanceof UploadError) return { ok: false, error: err.message };
-    console.error("uploadImage failed:", err);
+    console.error("processImage failed:", err);
     return { ok: false, error: "Upload failed. Please try again." };
+  } finally {
+    if (path.startsWith("incoming/")) {
+      const { error } = await supabase.storage.from(BUCKET).remove([path]);
+      if (error) console.error("Could not delete original upload:", path, error);
+    }
   }
 }
 
@@ -345,26 +393,8 @@ export async function updateProfile(formData: FormData) {
 
   const name = formData.get('name') as string
   const introText = formData.get('introText') as string
-  const avatarFile = formData.get('avatar') as File | null
-  let avatarUrl = formData.get('currentAvatarUrl') as string
-
-  // 1. Handle Image Upload if a new file was selected
-  if (avatarFile && avatarFile.size > 0) {
-    const fileExt = avatarFile.name.split('.').pop()
-    const fileName = `avatars/${user.id}-${Math.random()}.${fileExt}`
-
-    const { error: uploadError } = await supabase.storage
-      .from('blog-assets')
-      .upload(fileName, avatarFile, { upsert: true })
-
-    if (uploadError) {console.log(uploadError); throw new Error('Failed to upload image')}
-
-    const { data: publicUrlData } = supabase.storage
-      .from('blog-assets')
-      .getPublicUrl(fileName)
-
-    avatarUrl = publicUrlData.publicUrl
-  }
+  // The avatar is uploaded from the browser (see lib/uploadImage.ts); only its URL arrives here
+  const avatarUrl = formData.get('avatarUrl') as string
 
   const { error: dbError } = await supabase
     .from('profiles')

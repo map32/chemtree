@@ -6,25 +6,11 @@ import { TextStyleKit } from '@tiptap/extension-text-style'
 import TipTapImage from '@tiptap/extension-image'
 import Highlight from '@tiptap/extension-highlight'
 import OfficePaste from "@intevation/tiptap-extension-office-paste"
-import { uploadImage } from '@/app/actions'
+import { ACCEPT, uploadImageFile, validateImageFile } from '@/lib/uploadImage'
 import { useCallback, useImperativeHandle, useState } from 'react'
 import { Undo, Redo, Baseline, Highlighter } from 'lucide-react'
 
 // --- MAIN COMPONENT ---
-
-const MAX_BYTES = 20 * 1024 * 1024;
-const ACCEPT = "image/*,.heic,.heif";
-const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|tiff?|heic|heif|svg)$/i;
-
-function validateFile(file: File): string | null {
-  // file.type is often "" for HEIC (e.g. Chrome on Windows), so fall back to the extension
-  if (!file.type.startsWith("image/") && !IMAGE_EXT.test(file.name)) {
-    return "Please choose an image file.";
-  }
-  if (file.size === 0) return "That file is empty.";
-  if (file.size > MAX_BYTES) return "Image is too large (max 20 MB).";
-  return null;
-}
 
 interface EditorProps {
   content: any
@@ -98,7 +84,7 @@ export default function TipTap({ content, onChange, ref }: EditorProps) {
     const file = input.files?.[0];
     if (!file) return; // user cancelled
 
-    const problem = validateFile(file);
+    const problem = validateImageFile(file);
     if (problem) {
       setUploadError(problem);
       return;
@@ -107,10 +93,7 @@ export default function TipTap({ content, onChange, ref }: EditorProps) {
     setUploading(true);
     setUploadError(null);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const result = await uploadImage(formData);
+      const result = await uploadImageFile(file, "uploads");
       if (!result.ok) {
         setUploadError(result.error);
         return;
@@ -119,7 +102,7 @@ export default function TipTap({ content, onChange, ref }: EditorProps) {
 
       ed.chain().focus().setImage({ src: result.url }).run();
     } catch (err) {
-      // Network failure, or the request exceeded the body size limit
+      // Network failure
       console.error(err);
       setUploadError("Upload failed. Check your connection and try again.");
     } finally {
