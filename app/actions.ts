@@ -136,7 +136,8 @@ export async function processImage(path: string, kind: ImageKind): Promise<Uploa
 
     if (isHeic(input)) {
       const converted = await heicConvert({
-        buffer: new Uint8Array(input).buffer,
+        //@ts-expect-error
+        buffer: input as unknown as Buffer,
         format: "JPEG",
         quality: 0.92,
       });
