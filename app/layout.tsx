@@ -10,7 +10,7 @@ const orbitron = Orbitron({ subsets: ['latin'], variable: '--font-orbitron' })
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 
 export const metadata = {
-  title: 'Chemtree | A Chemistry Blog',
+  title: 'Chemitree | A Chemistry Blog',
   description: 'Personal experiments and notes.',
 }
 

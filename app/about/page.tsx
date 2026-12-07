@@ -65,7 +65,7 @@ export default async function AboutPage() {
             <h4 className="text-chem-green font-bold font-orbitron mb-2 text-sm uppercase">
               What I Focus On
             </h4>
-            <p className="mb-2">Through <em>Chemtree</em>, I explore several areas of chemistry:</p>
+            <p className="mb-2">Through <em>Chemitree</em>, I explore several areas of chemistry:</p>
             <ul className="list-disc list-inside space-y-1 text-sm text-slate-300">
               <li>Breaking down core concepts from my coursework</li>
               <li>Explaining chemistry behind everyday phenomena</li>

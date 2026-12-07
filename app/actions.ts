@@ -319,17 +319,29 @@ export async function getCategories() {
   const { data, error } = await supabase
     .from('categories')
     .select('id, name')
+    .order('position', { ascending: true })
+    .order('name', { ascending: true })
   if (error) {console.log(error); throw new Error(error.message)}
   return data ?? []
 }
 
 export async function addCategory(name: string) {
   const supabase = await createClient()
+
+  // New categories go to the end of the list
+  const { data: last } = await supabase
+    .from('categories')
+    .select('position')
+    .order('position', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const position = (last?.position ?? -1) + 1
+
   // Request the inserted row back with .select().single()
   const { data, error } = await supabase
     .from('categories')
-    .insert({ name })
-    .select()
+    .insert({ name, position })
+    .select('id, name')
     .single()
 
   if (error) {
@@ -358,6 +370,87 @@ export async function deleteCategory(categoryId: string) {
   // Revalidate pages that depend on categories so they update immediately
   revalidatePath('/admin/categories')
   revalidatePath('/')
+
+  return { success: true }
+}
+
+// Posts reference categories by name, so renaming must move the posts too
+export async function renameCategory(categoryId: string, newName: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false, error: 'Unauthorized' }
+
+  const name = newName.trim()
+  if (!name) return { success: false, error: 'Name cannot be empty' }
+
+  const { data: current, error: fetchError } = await supabase
+    .from('categories')
+    .select('id, name')
+    .eq('id', categoryId)
+    .single()
+  if (fetchError || !current) {
+    return { success: false, error: fetchError?.message ?? 'Category not found' }
+  }
+
+  const oldName = current.name as string
+  if (oldName === name) return { success: true, category: current }
+
+  // Refuse to silently merge into an existing category
+  const { data: clash } = await supabase
+    .from('categories')
+    .select('id')
+    .eq('name', name)
+    .neq('id', categoryId)
+    .maybeSingle()
+  if (clash) return { success: false, error: `A category named "${name}" already exists` }
+
+  const { data: updated, error: renameError } = await supabase
+    .from('categories')
+    .update({ name })
+    .eq('id', categoryId)
+    .select('id, name')
+    .single()
+  if (renameError || !updated) {
+    console.error('Rename Category Error:', renameError)
+    return { success: false, error: renameError?.message ?? 'Rename failed' }
+  }
+
+  const { error: postsError } = await supabase
+    .from('posts')
+    .update({ category: name })
+    .eq('category', oldName)
+  if (postsError) {
+    console.error('Rename Category (posts) Error:', postsError)
+    // Put the old name back so posts and categories stay in sync
+    await supabase.from('categories').update({ name: oldName }).eq('id', categoryId)
+    return { success: false, error: postsError.message }
+  }
+
+  revalidatePath('/admin/categories')
+  revalidatePath('/', 'layout')
+
+  return { success: true, category: updated }
+}
+
+// orderedIds is the full list of category ids in their new order
+export async function reorderCategories(orderedIds: string[]) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false, error: 'Unauthorized' }
+
+  const results = await Promise.all(
+    orderedIds.map((id, position) =>
+      supabase.from('categories').update({ position }).eq('id', id)
+    )
+  )
+  const failed = results.find((r) => r.error)
+  if (failed?.error) {
+    console.error('Reorder Categories Error:', failed.error)
+    return { success: false, error: failed.error.message }
+  }
+
+  revalidatePath('/admin/categories')
+  revalidatePath('/', 'layout')
 
   return { success: true }
 }
