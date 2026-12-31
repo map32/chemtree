@@ -23,6 +23,15 @@ function generateExcerpt(node: any): string {
   return ''
 }
 
+// HELPER: All image URLs in TipTap JSON, in document order
+function extractImageUrls(node: any): string[] {
+  if (!node) return []
+  const urls: string[] = []
+  if (node.type === 'image' && node.attrs?.src) urls.push(node.attrs.src)
+  if (Array.isArray(node.content)) urls.push(...node.content.flatMap(extractImageUrls))
+  return urls
+}
+
 export async function createPost(formData: FormData) {
   const supabase = await createClient()
   
@@ -42,6 +51,7 @@ export async function createPost(formData: FormData) {
     slug,
     excerpt,
     category,
+    cover_image: extractImageUrls(contentJson)[0] ?? null,
     content: contentJson,
     author_id: user.id,
     published: true
@@ -197,14 +207,6 @@ export async function editPost(postId: string, formData: FormData) {
     .eq('id', postId)
     .single()
 
-  function extractImageUrls(node: any): string[] {
-    if (!node) return []
-    const urls: string[] = []
-    if (node.type === 'image' && node.attrs?.src) urls.push(node.attrs.src)
-    if (Array.isArray(node.content)) urls.push(...node.content.flatMap(extractImageUrls))
-    return urls
-  }
-
   const oldUrls = extractImageUrls(existing?.content)
   const newUrls = extractImageUrls(contentJson)
   const removed = oldUrls.filter(url => !newUrls.includes(url))
@@ -224,7 +226,7 @@ export async function editPost(postId: string, formData: FormData) {
 
   const { error } = await supabase
     .from('posts')
-    .update({ title, slug, excerpt, category, content: contentJson })
+    .update({ title, slug, excerpt, category, cover_image: newUrls[0] ?? null, content: contentJson })
     .eq('id', postId)
 
   if (error) {
